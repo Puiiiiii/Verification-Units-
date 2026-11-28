@@ -1,178 +1,74 @@
-# Architecture: Tester Log Analyzer
+# Tester Log Analyzer — V1 Architecture
 
-## Status and scope
+## Goal
 
-This document describes a proposed architecture for the project, based on the goals in the README. The repository currently contains documentation only; the components and flows below are design guidance, not claims about existing software.
+Let a user upload a tester log and receive one likely root-cause category with a short explanation and supporting log evidence.
 
-The analyzer is intended to help engineers investigate manufacturing test failures by turning tester logs into traceable, reviewable classifications. It is decision support: the system should preserve the evidence behind a result and make uncertainty visible rather than silently presenting a guess as fact.
+The V1 categories are:
 
-### Goals
+- **True Reject**
+- **Tester Issue**
+- **Firmware Issue**
+- **Known Limitation**
+- **Unknown**
 
-- Accept tester logs and extract consistent, useful test evidence.
-- Classify failures as **True Reject**, **Tester Issue**, **Firmware Issue**, **Limitation**, or **Unknown Failure**.
-- Apply deterministic, reviewable rules first; use AI and historical cases as optional supporting evidence.
-- Preserve enough provenance to reproduce and audit an analysis.
+The repository is documentation-only today. This describes the smallest useful first version, not existing software.
 
-### Not yet specified
-
-The project has not selected a programming language, deployment model, database, log formats, user interface, or AI provider. These are implementation decisions to make when representative logs and operating constraints are known. Begin with a small local workflow and add services or infrastructure only when a concrete need requires them.
-
-## System context
+## V1 flow
 
 ```text
- Tester / firmware logs
-          |
-          v
-  Input adapter -----> Original input + source metadata
-          |
-          v
-  Parser and normalizer -----> Parse diagnostics
-          |
-          v
-  Structured analysis case
-          |
-          +------> Versioned deterministic rules ----+
-          |                                          |
-          +------> Historical case lookup (optional) +--> Decision and evidence
-          |                                          |          |
-          +------> AI assistance (optional) --------+          v
-                                                       Report / export
+User uploads log
+       |
+       v
+Validate file
+       |
+       v
+Parse supported log format
+       |
+       v
+Apply simple, explicit rules
+       |
+       v
+Show category + reason + evidence
 ```
 
-Parsing, rule evaluation, historical lookup, and AI assistance should be separable. The first useful version can omit historical lookup, AI, and a web interface while keeping their future integration points clear.
+Keep this as one application with four responsibilities. A separate service, queue, database, AI system, and plugin framework are not needed to prove the first workflow.
 
-## Components and responsibilities
+## Responsibilities
 
-### Input adapters
+1. **Upload and validation** — Accept a supported text log, reject empty, oversized, or unrecognized files with a clear message. Do not infer the root cause from a filename or a `Pass`/`Failed` folder.
+2. **Parsing** — Start with the VITL text log format represented by the available examples. Extract only fields needed by the first rules, such as target firmware, installed firmware, whether loading was required or skipped, load result, and relevant test errors. Keep line references for evidence. Add other formats only when there are examples to support them.
+3. **Classification** — Run a small set of deterministic, testable rules over parsed facts. If evidence does not clearly support a category, return **Unknown**. A failed test or a log word like `ERROR` alone does not identify root cause.
+4. **Result** — Show the category, a concise reason, the relevant log lines, and any parsing warnings.
 
-Accept supported files or streams and attach available source metadata, such as product or unit identifier, test station, fixture, lot, test time, and firmware version. An adapter should validate size and encoding, identify the input format, and report unsupported or incomplete input explicitly. Keep the original input available according to the project's data-retention policy so findings can be traced back to source.
+## Classification guidance
 
-### Parser and normalizer
+- **Firmware Issue:** Use only when the log provides direct evidence of a firmware problem, such as a required firmware load that failed or an incompatible firmware state that explains the test failure.
+- **Tester Issue:** Use only when evidence points to the tester, station, fixture, or test setup.
+- **True Reject:** Use only when evidence supports a real product/unit defect, not merely because the test failed.
+- **Known Limitation:** Use only for a documented, recognized test or product limitation.
+- **Unknown:** Use when evidence is missing, ambiguous, or conflicting. This is the safe default.
 
-Convert each supported format into a common representation of test runs, measurements, status values, error codes, and timestamps. Format-specific parsing belongs behind an adapter/parser boundary so a new tester format does not require changes to the classifier.
+The sample logs show why context matters: in the FAIL log, target and installed firmware are both `W0217_0231`, so loading is skipped; in the PASS log, the target is `W0217_0238`, so loading is required and succeeds. The rule must compare the target with the installed version and load outcome. “Loading skipped” alone does not prove a firmware defect; the expected firmware for that run must be known.
 
-Parsing should be deterministic and report malformed or unrecognized sections as diagnostics. Do not silently drop relevant lines or coerce invalid values. A case may be partially analyzable, but its parse completeness must be visible to later stages and to the report.
+## Keep out of V1
 
-### Analysis case and domain model
+- AI-based diagnosis
+- Historical database or cross-unit trend analysis
+- Multiple services, queues, or distributed processing
+- Confidence scores, unless they are meaningfully defined and validated
+- Automatic fixes or firmware updates
 
-Use a technology-independent model shared by parsers, rules, and report generation. A minimal case should include:
+Add these only when the basic upload, parsing, and classification flow works and there is a concrete need.
 
-- Case identifier and input/source metadata, with sensitive identifiers minimized or redacted where appropriate.
-- Parsed test events and measurements, including units when known.
-- Parse status and diagnostics.
-- Analysis timestamp and versions of the parser and rules used.
-- Candidate findings, supporting and contradicting evidence, and final outcome.
+## First implementation steps
 
-Keep raw input separate from normalized data. The normalized representation should retain references to source locations (for example, line numbers or event identifiers) so a reviewer can verify evidence.
+1. Confirm which VITL log file users should upload and define a file-size limit.
+2. Collect sanitized PASS and FAIL examples with confirmed root causes; do not rely on folder names as labels.
+3. Define a few rules from confirmed examples, including when to return Unknown.
+4. Implement upload → parse → classify → display, with tests for each example and malformed input.
+5. Review incorrect or ambiguous results with domain experts before adding more rules.
 
-### Rule engine
+## Open question
 
-Evaluate versioned deterministic rules against normalized cases. A rule should state its matching conditions, classification or finding, evidence references, and rule identifier/version. Rules should be testable independently and produce the same result for the same case and rule version.
-
-Rules may produce multiple candidate findings or no finding. They should not force a confident classification when evidence is incomplete or conflicting. Preserve both supporting and contradictory observations where practical.
-
-### Historical case lookup (optional)
-
-Compare a case with prior analyzed cases using suitable attributes such as product family, station, fixture, firmware, error signature, and time range. Return references and similarity context rather than treating a prior outcome as proof. Historical results need provenance and a way to distinguish confirmed outcomes from unreviewed or provisional labels.
-
-### AI assistance (optional)
-
-AI may summarize evidence, suggest hypotheses, or identify potentially related historical cases. It is advisory and must not replace deterministic parsing, alter source evidence, or silently override a rule outcome. Store the model/provider and prompt or configuration version where permitted, and clearly label generated content. If the AI service is unavailable, the deterministic result should still be reportable.
-
-### Decision and report
-
-Aggregate evidence into a result containing:
-
-- One canonical classification, or `Unknown Failure` when available evidence does not justify another label.
-- A concise rationale with references to source evidence and the rules/findings involved.
-- Confidence or evidence sufficiency, with a documented meaning; do not imply statistical calibration unless it has been validated.
-- Parse warnings, conflicts, and optional AI/historical contributions.
-- Analysis, parser, and ruleset versions.
-
-Keep classification separate from workflow status (for example, awaiting human review or confirmed). A reviewer correction should be recorded as a new, attributed decision rather than erasing the original automated result.
-
-## Classification semantics
-
-The five labels are the project's canonical failure categories:
-
-| Classification | Intended interpretation |
-| --- | --- |
-| True Reject | Evidence supports a genuine product/unit failure. |
-| Tester Issue | Evidence points to the tester, station, fixture, or test setup. |
-| Firmware Issue | Evidence points to firmware behavior or a firmware-related defect. |
-| Limitation | The test or available method cannot reliably distinguish the condition, or a known test limitation applies. |
-| Unknown Failure | Evidence is insufficient, ambiguous, or conflicting. |
-
-These are initial descriptions, not a complete adjudication policy. Before implementing production rules, define boundary cases and examples with domain experts. In particular, do not classify a case as a true reject merely because a test failed; require evidence and retain an unknown outcome when the cause cannot be established.
-
-## End-to-end flow
-
-1. Receive an input and record its source metadata.
-2. Validate and parse it; retain parse diagnostics and source references.
-3. Normalize parsed events into the shared analysis-case model.
-4. Evaluate the selected ruleset and, if enabled, retrieve historical context and request AI assistance.
-5. Aggregate results into a traceable classification and rationale.
-6. Present or export the result; allow an authorized reviewer to confirm or correct it.
-7. Retain the case and review history according to the configured retention policy.
-
-Each stage should return an explicit success, partial-success, or failure state. Errors should identify the stage and affected input without exposing credentials or unnecessary sensitive log content.
-
-## Proposed module boundaries
-
-The implementation language and packaging are undecided. A possible language-neutral organization is:
-
-```text
-src/
-  domain/          # Analysis case, evidence, classifications, result types
-  ingestion/       # Input adapters and validation
-  parsing/         # Format-specific parsers and normalization
-  rules/           # Rule definitions, evaluation, and rule versions
-  history/         # Optional historical storage and retrieval
-  ai/              # Optional AI integration and output labeling
-  analysis/        # Pipeline orchestration and result aggregation
-  reporting/       # Human-readable reports and exports
-tests/
-  fixtures/        # Sanitized representative logs
-  parsing/
-  rules/
-  analysis/
-```
-
-This is a suggested boundary map, not a requirement to create every directory up front. Start with the smallest set needed for the first supported log format and keep interfaces explicit where components have different responsibilities.
-
-## Data, privacy, and operations
-
-- Treat manufacturing logs as potentially sensitive. Identify sensitive fields and apply least-privilege access, minimization, and redaction before external processing.
-- Do not send raw logs to an AI service unless the organization has approved that data flow. Make AI use configurable and keep the non-AI path functional.
-- Define retention, deletion, backup, and access policies before selecting persistent storage.
-- Record enough metadata to reproduce decisions, but do not log secrets or duplicate full raw inputs into operational logs.
-- If analysis is batch-based, make retries safe and prevent duplicate cases from being mistaken for new test runs.
-- Expose parser failures, rule versions, and optional-service availability in diagnostics rather than masking them.
-
-## Testing and quality strategy
-
-- Use sanitized, representative log fixtures for each supported format, including malformed and incomplete inputs.
-- Test parsing and normalization independently, including source-location and unit preservation.
-- Give each rule positive, negative, and boundary examples; verify deterministic results for a fixed ruleset version.
-- Test pipeline behavior when parsing is partial, evidence conflicts, historical lookup fails, or AI is disabled/unavailable.
-- Review classification quality against domain-expert-labeled cases before using results operationally. Track false classifications and reviewer corrections.
-
-## Suggested implementation sequence
-
-1. Collect representative, sanitized logs and agree on the initial classification definitions.
-2. Define the minimal analysis-case and evidence model.
-3. Implement one input adapter/parser and a small set of deterministic rules with fixtures.
-4. Produce a traceable local report and capture human review feedback.
-5. Add historical storage/search when repeated-case analysis is needed.
-6. Evaluate AI assistance separately, with privacy approval and an explicit advisory-only boundary.
-7. Add a service, user interface, or deployment automation only when usage requirements are clear.
-
-## Open decisions
-
-- Which tester log formats and encoding/size limits must be supported first?
-- Which fields are required for an analysis, and which may be absent?
-- Who defines and approves classification rules and reviewer corrections?
-- What data may be retained, for how long, and who may access it?
-- Is the initial workflow local, batch-oriented, or service-based?
-- Are external AI services permitted for any part of the logs?
-- What evidence threshold or review policy is required before acting on a classification?
+When firmware loading is skipped, what source determines the firmware version expected for that test run? The classifier needs that context to distinguish a normal skip from a wrong or outdated target.
