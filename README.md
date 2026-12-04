@@ -10,11 +10,12 @@ Classification:
 True Reject
 Tester Issue
 Firmware Issue
-Limitation
-Unknown Failure
+Known Limitation
+Unknown
 
-Features:
-Log Parsing
-Rule Engine
-AI Analysis
-Historical Database
+V1 focus:
+Upload tester log
+Parse and classify
+Show reason and log evidence
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the simple V1 flow and implementation scope. The architecture is a proposal; the application is not implemented yet.
